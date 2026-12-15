@@ -15,14 +15,17 @@ from telegram.ext import (
     filters,
 )
 
-TOKEN = os.getenv("9257040855:AAGcLaYo_FhYxdehaLH56dWHCFSRsLnwHH8")
+TOKEN = os.environ["9257040855:AAGcLaYo_FhYxdehaLH56dWHCFSRsLnwHH8"]
+PORT = int(os.environ.get("PORT", "10000"))
+HOST = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
 
-ALLOWED_DOMAINS = (
+DOMAINS = (
     "youtube.com", "youtu.be",
     "tiktok.com",
     "instagram.com",
     "pinterest.com", "pin.it",
 )
+
 
 def valid_url(url):
     try:
@@ -32,7 +35,7 @@ def valid_url(url):
             parsed.scheme == "https"
             and any(
                 host == domain or host.endswith("." + domain)
-                for domain in ALLOWED_DOMAINS
+                for domain in DOMAINS
             )
         )
     except Exception:
@@ -46,7 +49,6 @@ def download_video(url, folder):
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        "max_filesize": 49 * 1024 * 1024,
     }
 
     with yt_dlp.YoutubeDL(options) as downloader:
@@ -58,9 +60,14 @@ def download_video(url, folder):
     ]
 
     if not files:
-        raise Exception("No video found")
+        raise RuntimeError("Video not found")
 
-    return max(files, key=lambda p: p.stat().st_size)
+    video = max(files, key=lambda p: p.stat().st_size)
+
+    if video.stat().st_size > 49 * 1024 * 1024:
+        raise RuntimeError("Video is too large")
+
+    return video
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -74,10 +81,10 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     url = update.message.text.strip()
 
     if not valid_url(url):
-        await update.message.reply_text("Unsupported or invalid link.")
+        await update.message.reply_text("Invalid or unsupported link.")
         return
 
-    status = await update.message.reply_text("Downloading...")
+    status = await update.message.reply_text("Processing your link...")
 
     try:
         with tempfile.TemporaryDirectory() as folder:
@@ -85,39 +92,44 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 download_video, url, folder
             )
 
-            if video.stat().st_size > 49 * 1024 * 1024:
-                await status.edit_text(
-                    "Video exceeds Telegram's upload limit."
-                )
-                return
-
             with video.open("rb") as file:
                 await update.message.reply_video(
                     video=file,
-                    caption="Downloaded by Veltrix"
+                    caption="Veltrix Downloader"
                 )
 
         await status.delete()
 
     except Exception:
         await status.edit_text(
-            "Download failed. The link may be private, "
-            "unsupported, restricted, or unavailable."
+            "Unable to process this video. "
+            "It may be private, restricted, too large, "
+            "or unavailable."
         )
 
 
 def main():
-    if not TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing")
+    if not HOST:
+        raise RuntimeError("RENDER_EXTERNAL_HOSTNAME is missing")
 
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_link)
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_link
+        )
     )
 
-    app.run_polling()
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=PORT,
+        url_path="telegram-webhook",
+        webhook_url=f"https://{HOST}/telegram-webhook",
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=True,
+    )
 
 
 if __name__ == "__main__":
